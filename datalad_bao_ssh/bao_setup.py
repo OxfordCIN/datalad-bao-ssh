@@ -1,4 +1,4 @@
-"""DataLad OxCIN login command"""
+"""DataLad OpenBao login command"""
 from __future__ import annotations
 
 __docformat__ = 'restructuredtext'
@@ -42,6 +42,33 @@ lgr = logging.getLogger('datalad-bao-ssh.bao_setup')
 REKOR_IDX = "https://rekor.sigstore.dev/api/v1/index/retrieve"
 REKOR_ENT = "https://rekor.sigstore.dev/api/v1/log/entries/{uuid}"
 NOPWDAUTH = ('oidc', )
+qs = {
+    'ROLE': "OpenBao role that allows signing of SSH certificates",
+    'PRINCIPAL': "OpenBao 'principal' that identifies users of DataLad",
+    'CERTTYPE': "SSH certificate type to generate",
+    'SIGNERPATH': "OpenBao path that SSH secret engine is mounted at",
+    'BAOHOST': "Hostname of the OpenBao authentication server",
+    'BAOPORT': "Port that OpenBao is listening on",
+    'BAOAUTH': "Authentication backend URL component on OpenBao server",
+    'BAOCALLBACKMODE': "OpenBao OIDC callback mode (client, direct or device)",
+    'BAOUSERSUFFIX':
+            "Suffix to remove from the OpenBao account name so that"
+            " it matches the username known to the RIA and Git services"
+            " (if required)",
+    'GIT_REQUIRES_USERNAME':
+            "Does your remote git server(s) use a per-user username?"
+            " (Ordinarily GitLab/Hub server endpoints will have any"
+            " required username encoded into the repository so this"
+            " will probably be 'no')",
+    'RIA_HOSTS': "Enter DataLad RIA endpoint host name (hit return to end)",
+    'GIT_SSH_HOSTS': "Enter DataLad GitLab/Hub host name (hit return to end)",
+    'BAOSKIPBROWSER':
+            "Should OpenBao skip launching a web browser? "
+            "Use this for remote SSH sessions.",
+    'BAOQR':
+            "Does your terminal support displaying QR codes"
+            "(most modern ones do)?",
+}
 
 
 class BaoInstallError(Exception):
@@ -136,8 +163,11 @@ def bao_available(
     return release
 
 
-def install_bao(install_dir: Path | str, release: dict = bao_available())\
-       -> str:
+def install_bao(
+        install_dir: Path | str,
+        release: dict | None = None) -> str:
+    if release is None:
+        release = bao_available()
     ui.message(
             f"Attempting to install Openbao client 'bao' into {install_dir}"
         )
@@ -310,59 +340,46 @@ def prompt_for_config() -> dict:
             ):
         return config
     options = [
-        ("ROLE", "datalad-role",
-            "OpenBao role that allows signing of SSH certificates"),
-        ("PRINCIPAL", "dataladUsers",
-            "OpenBao 'principal' that identifies users of DataLad"),
-        ("CERTTYPE", "ed25519",
-            "SSH certificate type to generate"),
-        ("BAOHOST", "",
-            "Hostname of the OpenBao authentication server"),
-        ("BAOPORT", "8200",
-            "Port that OpenBao is listening on"),
-        ("BAOAUTH", "ldap",
-            "Authentication backend URL component on OpenBao server"),
+        ("ROLE", "datalad-role", qs["ROLE"]),
+        ("PRINCIPAL", "dataladUsers", qs["PRINCIPAL"]),
+        ("CERTTYPE", "ed25519", qs["CERTTYPE"]),
+        ("SIGNERPATH", "ssh-client-signer", qs["SIGNERPATH"]),
+        ("BAOHOST", "", qs["BAOHOST"]),
+        ("BAOPORT", "8200", qs["BAOPORT"]),
+        ("BAOAUTH", "oidc", qs["BAOAUTH"]),
     ]
-    for opt in options:
-        config[opt[0]] = ui.question(
-            opt[0],
-            default=opt[1],
-            title=opt[2]
+    for option, default, description in options:
+        config[option] = ui.question(
+            option,
+            default=default,
+            title=description
         )
-    if config["BAOAUTH"] in NOPWDAUTH:
+
+    if config["BAOAUTH"] == 'oidc':
         config["BAOCALLBACKMODE"] = ui.question(
             "BAOCALLBACKMODE",
             default="direct",
-            title="OpenBao OIDC callback mode (client, direct or device)")
+            title=qs["BAOCALLBACKMODE"])
     if config["BAOAUTH"] in NOPWDAUTH:
         config["BAOUSERSUFFIX"] = ui.question(
             "BAOUSERSUFFIX",
             default="",
-            title="Suffix to remove from the OpenBao account name so that"
-            " it matches the username known to the RIA and Git services"
-            " (if required)")
+            title=qs["BAOUSERSUFFIX"])
     config['GIT_REQUIRES_USERNAME'] = ui.yesno(
-            "Does your remote git server(s) use a per-user username?"
-            " (Ordinarily GitLab/Hub server endpoints will have any"
-            " required username encoded into the repository so this"
-            " will probably be 'no')",
+            qs['GIT_REQUIRES_USERNAME'],
             default=False)
 
     ssh_host = 'NOHOST'
     config['RIA_HOSTS'] = []
     while ssh_host != '':
-        ssh_host = ui.question(
-            "Enter DataLad RIA endpoint host name (hit return to end)"
-        )
+        ssh_host = ui.question(qs['RIA_HOSTS'])
         if ssh_host != '':
             config['RIA_HOSTS'].append(ssh_host)
 
     config['GIT_SSH_HOSTS'] = []
     ssh_host = 'NOHOST'
     while ssh_host != '':
-        ssh_host = ui.question(
-            "Enter DataLad GitLab/Hub host name (hit return to end)"
-        )
+        ssh_host = ui.question(qs['GIT_SSH_HOSTS'])
         if ssh_host != '':
             config['GIT_SSH_HOSTS'].append(ssh_host)
 
@@ -431,6 +448,7 @@ def get_config_from_renewal_conf(conf: Path) -> tuple[Path, dict]:
         'ROLE',
         'PRINCIPAL',
         'CERTTYPE',
+        'SIGNERPATH',
         'BAOHOST',
         'BAOPORT',
         'BAOAUTH',
@@ -438,7 +456,9 @@ def get_config_from_renewal_conf(conf: Path) -> tuple[Path, dict]:
         'BAOOPENID',
         'BAOBIN',
         'BAOUSERNAME',
-        'BAOUSERSUFFIX', )
+        'BAOUSERSUFFIX',
+        'BAOSKIPBROWSER',
+        'BAOQR', )
     config = {}
     match_host = re.compile(r'^Match host\b.*?\bexec\s+"([^"]+)"$')
     script = None
@@ -465,11 +485,53 @@ def get_config_from_renewal_conf(conf: Path) -> tuple[Path, dict]:
     return Path(script), config
 
 
+CONFIG_ALLOWED_CHARACTERS = {
+    'BAOHOST': [':', '[', ']'],
+    'BAOUSERNAME': ['@'],
+    'BAOUSERSUFFIX': ['@'],
+    'BAOAUTH': ['/'],
+    'SIGNERPATH': ['/'],
+    'RIA_HOSTS': [':', '[', ']'],
+    'GIT_SSH_HOSTS': [':', '[', ']'],
+}
+
+
+def sanitised(value: str, additional_allowed: list[str] | None = None) -> str:
+    """Keep only characters safe inside the renewal template's quoted values.
+
+    Letters, digits, underscore, dot, and hyphen are allowed by default.
+    Callers can add single characters for values such as paths and email
+    suffixes. Shell expansion and quoting characters and non-printable
+    characters are always removed.
+    """
+    allowed = set("_.-")
+    if additional_allowed:
+        if any(len(char) != 1 for char in additional_allowed):
+            raise ValueError(
+                "additional_allowed must contain single characters")
+        allowed.update(additional_allowed)
+    forbidden = set(';"`$\\')
+    return ''.join(
+        char for char in value
+        if char.isprintable()
+        and char not in forbidden
+        and (char.isalnum() or char in allowed)
+    )
+
+
 def install_certificate_renewal_script(
         ssh_folder: Path, config: dict) -> Path:
-    config.setdefault(
-        'BAOCALLBACKMODE',
-        'direct' if config.get('BAOOPENID') == '1' else '')
+    defaults = {
+        'SIGNERPATH': 'ssh-client-signer',
+        'BAOCALLBACKMODE': (
+            'direct' if str(config.get('BAOOPENID')) == '1' else ''),
+        'BAOSKIPBROWSER': 'false',
+        'BAOQR': 'false',
+    }
+    for name, default in defaults.items():
+        if config.get(name) == f'**{name}**':
+            config.pop(name)
+        config.setdefault(name, default)
     ssh_exec = files("datalad_bao_ssh").joinpath(
         "openbao_certificate_renew.sh")
     user_ssh_exec = (
@@ -479,6 +541,15 @@ def install_certificate_renewal_script(
     skiplines = (
         'RIA_HOSTS', 'GIT_REQUIRES_USERNAME',
         'GIT_SSH_HOSTS', )
+    additional_allowed = {
+        'BAOBIN': ['/', ' ', ':'],
+        'BAOHOST': [':', '[', ']'],
+        'BAOUSERNAME': ['@'],
+        'BAOUSERSUFFIX': ['@'],
+        'PRINCIPAL': [','],
+        'SIGNERPATH': ['/'],
+        'VERSION': ['+'],
+    }
     with as_file(ssh_exec) as ssh_exec_path:
         with open(ssh_exec_path, 'r') as sshef:
             with open(user_ssh_exec, 'w') as usshef:
@@ -490,8 +561,15 @@ def install_certificate_renewal_script(
                             if k in skiplines:
                                 continue
                             if f'**{k}**' in line:
+                                value_str = (
+                                    str(v).lower() if isinstance(v, bool)
+                                    else str(v))
+                                value = sanitised(
+                                    value_str,
+                                    additional_allowed.get(k)
+                                    or CONFIG_ALLOWED_CHARACTERS.get(k))
                                 line = line.replace(
-                                    f'**{k}**', str(v))
+                                    f'**{k}**', value)
                     lgr.debug(line)
                     usshef.write(line)
     os.chmod(user_ssh_exec, 0o700)
@@ -507,15 +585,21 @@ def update_renewal_scripts(ssh_folder: Path, version: Version) -> list[str]:
                 config['VERSION'] != version
                 or 'BAOUSERSUFFIX' not in config
                 or 'BAOCALLBACKMODE' not in config
+                or 'SIGNERPATH' not in config
+                or 'BAOSKIPBROWSER' not in config
+                or 'BAOQR' not in config
                 or config.get('BAOCALLBACKMODE') ==
                 '**BAOCALLBACKMODE**'):
             lgr.info(f"Updating renewal script ({script})")
+            config.setdefault('SIGNERPATH', 'ssh-client-signer')
             config.setdefault('BAOUSERSUFFIX', '')
+            config.setdefault('BAOSKIPBROWSER', 'false')
+            config.setdefault('BAOQR', 'false')
             if config.get('BAOCALLBACKMODE') == '**BAOCALLBACKMODE**':
                 config.pop('BAOCALLBACKMODE')
             config.setdefault(
                 'BAOCALLBACKMODE',
-                'direct' if config.get('BAOOPENID') == '1' else '')
+                'direct' if str(config.get('BAOOPENID')) == '1' else '')
             config['VERSION'] = version
             install_certificate_renewal_script(ssh_folder, config)
             messages.append(
@@ -577,6 +661,16 @@ class bao_setup(Interface):
         status_dict: dict[str, Any] = {'action': 'bao_setup', 'status': 'ok'}
         ui.message(f"DataLad OpenBao SSH certificate integration ({VERSION})")
         install_dir = dlcfg.obtain("datalad.bao-ssh-bao-install-dir")
+        if install_dir is None:
+            status_dict.update(
+                {
+                    'status': 'error',
+                    'error_message': (
+                        "Unable to find datalad.boa-ssh-bao-install-dir setting"
+                    ),
+                })
+            yield get_status_dict(**status_dict)
+            return
         system_bao = shutil.which(b"bao")
         ssh_folder = Path.home() / '.ssh'
         stage = "Initialisation"
@@ -657,126 +751,166 @@ class bao_setup(Interface):
                 try:
                     bao_binary = install_bao(install_dir=install_dir)
                 except BaoInstallError as e:
-                    ui.message("Error installing Bao " + str(e))
+                    ui.error("Installing Bao failed - " + str(e))
+                    ui.message("Falling back to using cURL - this won't support OIDC methods")
                     bao_binary = ""
 
-            try:
-                lgr.info("Attempting to download configuration")
-                config = get_config(dlcfg.obtain("datalad.bao-ssh-config-url"))
-            except Exception:
+            config_url = dlcfg.obtain(
+                    var="datalad.bao-ssh-config-url",
+                    default="",
+                    dialog_type="question",
+                    store=True,
+                    scope="global",
+                    text=(
+                        "Enter the configuration URL, or leave it empty "
+                        "and press Enter if you have not been given one"
+                    ),
+                    title=(
+                        "Optional configuration URL"),
+                )
+            if not config_url:
                 config = prompt_for_config()
+            else:
+                try:
+                    lgr.info("Attempting to download configuration")
+                    config = get_config(config_url)
+                except Exception:
+                    config = prompt_for_config()
+
+            if not config:
+                status_dict.update(
+                    {
+                        'status': 'error',
+                        'error_message': (
+                            "No configuration provided - this shouldn't be possible"
+                        ),
+                    })
+                yield get_status_dict(**status_dict)
+                return
 
             # The following is a list of OpenBao methods that use external
             # services to collect the password
-            if config:
-                # Ensure that existing installs that lack BAOUSERSUFFIX
-                # have this set to blank
-                config.setdefault('BAOUSERSUFFIX', '')
-                if config['BAOAUTH'] in NOPWDAUTH:
-                    if 'BAOCALLBACKMODE' not in config:
-                        config['BAOCALLBACKMODE'] = ui.question(
-                            "BAOCALLBACKMODE",
-                            default="direct",
-                            title="OpenBao OIDC callback mode (for example,"
-                                  " direct)")
-                else:
-                    config.setdefault('BAOCALLBACKMODE', '')
-                config['VERSION'] = VERSION
-                bao_username = ui.question(
-                    "BAOUSERNAME",
-                    default=getpass.getuser(),
-                    title=(
-                        "Enter your username for the DataLad service: ")
+            # Ensure that existing installs that lack required options
+            # have these set
+            config.setdefault('BAOUSERSUFFIX', '')
+            if 'SIGNERPATH' not in config:
+                config['SIGNERPATH'] = ui.question(
+                    "SIGNERPATH",
+                    default='ssh-client-signer',
+                    title=qs["SIGNERPATH"]
                 )
-                config['BAOUSERNAME'] = bao_username
-                if config['BAOAUTH'] in NOPWDAUTH:
-                    config['BAOOPENID'] = 1
-                else:
-                    config['BAOOPENID'] = 0
-                config['BAOBIN'] = bao_binary
-                ssh_servers = config['RIA_HOSTS'] + config['GIT_SSH_HOSTS']
+            if config['BAOAUTH'] == 'oidc':
+                if 'BAOCALLBACKMODE' not in config:
+                    config["BAOCALLBACKMODE"] = ui.question(
+                        "BAOCALLBACKMODE",
+                        default="direct",
+                        title=qs["BAOCALLBACKMODE"])
+            else:
+                config.setdefault('BAOCALLBACKMODE', '')
+            config['VERSION'] = VERSION
+            config['BAOUSERNAME'] = ui.question(
+                "BAOUSERNAME",
+                default=getpass.getuser(),
+                title=(
+                    "Enter your username for the DataLad service: ")
+            )
+            if config['BAOAUTH'] in NOPWDAUTH:
+                config['BAOOPENID'] = 1
+            else:
+                config['BAOOPENID'] = 0
+            if config["BAOOPENID"] == 1:
+                oidc_opts = [
+                    ('BAOSKIPBROWSER', False, qs['BAOSKIPBROWSER']),
+                    ('BAOQR', True, qs['BAOQR'])
+                ]
+                for name, default, prompt in oidc_opts:
+                    config[name] = str(ui.yesno(
+                        prompt, default=default)).lower()
+
+            config['BAOBIN'] = bao_binary
+            ssh_servers = config['RIA_HOSTS'] + config['GIT_SSH_HOSTS']
+            try:
+                stage = "Checking your .ssh folder"
+                if not ssh_folder.exists():
+                    ssh_folder.mkdir()
+                    ssh_folder.chmod(0o700)
+                if not (ssh_folder / 'config').exists():
+                    (ssh_folder / 'config').write_text('')
                 try:
-                    stage = "Checking your .ssh folder"
-                    if not ssh_folder.exists():
-                        ssh_folder.mkdir()
-                        ssh_folder.chmod(0o700)
-                    if not (ssh_folder / 'config').exists():
-                        (ssh_folder / 'config').write_text('')
-                    try:
-                        with tempfile.TemporaryFile(dir=ssh_folder):
-                            pass
-                    except Exception:
-                        raise BaoInstallError(
-                            "Unable to write to your .ssh folder")
-                    stage = "Installing renewal script"
-                    lgr.info(stage)
+                    with tempfile.TemporaryFile(dir=ssh_folder):
+                        pass
+                except Exception:
+                    raise BaoInstallError(
+                        "Unable to write to your .ssh folder")
+                stage = "Installing renewal script"
+                lgr.info(stage)
 
-                    user_ssh_exec = install_certificate_renewal_script(
-                        ssh_folder, config)
-                    stage = (
-                        "Building SSH configuration for Bao authenticated"
-                        " servers")
-                    lgr.info(stage)
+                user_ssh_exec = install_certificate_renewal_script(
+                    ssh_folder, config)
+                stage = (
+                    "Building SSH configuration for Bao authenticated"
+                    " servers")
+                lgr.info(stage)
 
-                    cert_ext = '-cert.pub'
-                    idfile = (
-                        ssh_folder
-                        / (f"id-{config['CERTTYPE']}-"
-                            f"{config['BAOHOST'].replace('.', '-')}"))
-                    ssh_conf_file = (
-                        ssh_folder
-                        / f"datalad-{config['BAOHOST'].replace('.', '-')}.conf"
-                        )
+                cert_ext = '-cert.pub'
+                idfile = (
+                    ssh_folder
+                    / (f"id-{config['CERTTYPE']}-"
+                        f"{config['BAOHOST'].replace('.', '-')}"))
+                ssh_conf_file = (
+                    ssh_folder
+                    / f"datalad-{config['BAOHOST'].replace('.', '-')}.conf"
+                    )
 
-                    with open(ssh_conf_file, 'w') as sshcf:
-                        for host in ssh_servers:
-                            username = bao_username
-                            if (
-                                    host in config['GIT_SSH_HOSTS']
-                                    and not config['GIT_REQUIRES_USERNAME']):
-                                username = None
+                with open(ssh_conf_file, 'w') as sshcf:
+                    for host in ssh_servers:
+                        username = config['BAOUSERNAME']
+                        if (
+                                host in config['GIT_SSH_HOSTS']
+                                and not config['GIT_REQUIRES_USERNAME']):
+                            username = None
 
-                            sshcf.write(
-                                ssh_host_stanza(
-                                    host,
-                                    idfile,
-                                    user_ssh_exec,
-                                    cert_ext,
-                                    username=username))
+                        sshcf.write(
+                            ssh_host_stanza(
+                                host,
+                                idfile,
+                                user_ssh_exec,
+                                cert_ext,
+                                username=username))
 
-                    stage = "Including SSH configuration into main config file"
-                    lgr.info(stage)
+                stage = "Including SSH configuration into main config file"
+                lgr.info(stage)
 
-                    main_ssh_conf = ssh_folder / 'config'
-                    include_line = (
-                        f"# OpenBao renewals {config['BAOHOST']}\nInclude"
-                        f' "{os.path.basename(ssh_conf_file)}"')
+                main_ssh_conf = ssh_folder / 'config'
+                include_line = (
+                    f"# OpenBao renewals {config['BAOHOST']}\nInclude"
+                    f' "{os.path.basename(ssh_conf_file)}"')
 
-                    with open(main_ssh_conf, 'r') as msshc:
-                        found = include_line in msshc.read()
+                with open(main_ssh_conf, 'r') as msshc:
+                    found = include_line in msshc.read()
 
-                        if not found:
-                            stage = "Updating main SSH configuration file"
-                            lgr.info(stage)
-                            with tempfile.NamedTemporaryFile(
-                                    mode='w',
-                                    delete=False,
-                                    dir=ssh_folder) as newsshf:
-                                newsshf.write(include_line + '\n\n')
-                                msshc.seek(0)
-                                for line in msshc.readlines():
-                                    newsshf.write(line)
-                                new_conf = newsshf.name
-                            os.replace(new_conf, main_ssh_conf)
-                    status_dict.update(
-                        {'msg': "OpenBao certificate renewals configured"})
-                except Exception as exc:
-                    status_dict.update(
-                        {
-                            'status': 'error',
-                            'exc': exc,
-                            'error_message': f"Failed at {stage}"
-                        })
+                    if not found:
+                        stage = "Updating main SSH configuration file"
+                        lgr.info(stage)
+                        with tempfile.NamedTemporaryFile(
+                                mode='w',
+                                delete=False,
+                                dir=ssh_folder) as newsshf:
+                            newsshf.write(include_line + '\n\n')
+                            msshc.seek(0)
+                            for line in msshc.readlines():
+                                newsshf.write(line)
+                            new_conf = newsshf.name
+                        os.replace(new_conf, main_ssh_conf)
+                status_dict.update(
+                    {'msg': "OpenBao certificate renewals configured"})
+            except Exception as exc:
+                status_dict.update(
+                    {
+                        'status': 'error',
+                        'exc': exc,
+                        'error_message': f"Failed at {stage}"
+                    })
 
         # commands should be implemented as generators and should
         # report any results by yielding status dictionaries

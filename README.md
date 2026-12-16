@@ -17,12 +17,15 @@ Ordinarily you only need to run this once, unless something in your
 environment changes (e.g. a server address needs to be updated) or
 if your ~/.ssh/config file is lost.
 
+For details on how you might setup GitLab and OpenBao to support this see
+<OpenBaoGitLabConf.md>.
+
 ## Prerequisites
 
 Ideally this script can utilise the [`bao`](https://openbao.org/downloads/)
 client program to handle your logins, but can fall back to using cURL for
-**some** authentication backends - if it can't find either of then the script
-will fail.
+**some** authentication backends (most notably, it cannot be used for OIDC)
+; if it can't find either of then the script will fail.
 In all cases, the command 'jq' is required on you computer. This is pre-
 installed on macOS 15+, but older macOS will need to install it via e.g.
 Homebrew or MacPorts. It is likely to be already installed on Linux platforms
@@ -70,6 +73,19 @@ information (see :ref:`Configuration`).
 
 After initial configuration you will be prompted to enter your user name
 on the OpenBao server (which must match that on the RIA and Git endpoints).
+If your service uses OIDC (for example Microsoft EntraID) for authentication
+then you will also be asked if your terminal can launch a web browser and
+display QR codes...
+
+* Launching a web browser - for this to work, the terminal session has to
+  be running on the same computer as the web browser. For a remote SSH session
+  this will not be the case, so answer *yes*. If you are running DataLad
+  on your laptop/desktop computer or via a remote desktop system, e.g.
+  VNC or Open OnDemand, then answer *no*.
+* Displaying QR codes - this option will display a QR code for the login
+  URL, allowing easy logins using a separate smart device, but requires
+  your terminal to support *UTF-8*. Most do, so answer *yes*, but if you
+  have issues then enter "no".
 
 With this information your SSH client configuration will be updated to
 run a script each time you connect to the RIA/Git hosts.
@@ -121,6 +137,7 @@ following questions.
 * *OpenBao role that allows signing of SSH certificates*
 * *OpenBao 'principal' that identifies users of DataLad*
 * *SSH certificate type to generate* (only change if you know that you need a different type)
+* *OpenBao path that SSH secret engine is mounted at*
 * *Hostname of the OpenBao authentication server*
 * *Port that OpenBao is listening on*
 * *Authentication backend URL component on OpenBao server* (e.g. `ldap` or `oidc`)
@@ -149,6 +166,7 @@ to the questions asked without it:
 | BAOHOST | Hostname of the OpenBao server |
 | BAOPORT | Port OpenBao is listening on |
 | BAOAUTH | Authentication plugin to use |
+| BAOCALLBACKMODE | OIDC post-login call back method, 'client', 'direct' or 'device' |
 | BAOUSERSUFFIX | If your auth username has, for example, a domain postfixed then set this to this suffix. The SSH certificate identity will have this stripped from the username |
 | GIT_REQUIRES_USERNAME | If your Git server provides per-user accounts set this to true |
 | GIT_SSH_HOSTS | List of hostnames for your Git server hosts |
