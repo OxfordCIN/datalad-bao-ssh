@@ -34,8 +34,8 @@ authors         = [
     ]
 
 [project.urls]
-"Repository"    = "https://git.fmrib.ox.ac.uk/open-science/datalad/datalad-bao-ssh"
-"Documentation" = "https://git.fmrib.ox.ac.uk/open-science/datalad/datalad-bao-ssh"
+"Repository"    = "https://github.com/OxfordCIN/datalad-bao-ssh"
+"Documentation" = "https://github.com/OxfordCIN/datalad-bao-ssh"
 
 [project.optional-dependencies]
 test = [

@@ -7,7 +7,7 @@ __docformat__ = 'restructuredtext'
 from . import version
 
 import logging
-lgr = logging.getLogger('datalad_bao_ssh')
+lgr = logging.getLogger('datalad-bao-ssh.bao_setup')
 
 # Defines a datalad command suite.
 # This variable must be bound as a setuptools entrypoint
@@ -35,7 +35,6 @@ register_config(
     name="datalad.bao-ssh-config-url",
     title="URL of configuration server to attempt auto-configuration from",
     type=str,  # pyright: ignore[reportArgumentType]
-    default="https://datalad-bao-ssh-config.invalid/openbao_ssh.json",  # pyright: ignore[reportArgumentType] # noqa: E501
     description="This URL, if contactable, will return a JSON configuration"
     " that will be used to automatically configure the client. If it cannot"
     " be contacted, the user will be prompted for option values",

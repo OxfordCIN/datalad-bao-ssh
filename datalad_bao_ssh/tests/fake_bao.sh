@@ -74,7 +74,7 @@ sign_public_key() {
 
   pubfile="$tmpdir/key.pub"
   certfile="$tmpdir/key-cert.pub"
-  identity="fake-${role}"
+  identity="${BAO_FAKE_KEY_ID:-fake-${role}}"
 
   read_public_key_arg "$pubkey_spec" >"$pubfile"
   ssh-keygen -q -s "$CA_KEY" -I "$identity" -n "$principals" -V "-5m:+$ttl" "$pubfile" >/dev/null
@@ -303,7 +303,7 @@ EOF
           field="${1#-field=}"
           shift
           ;;
-        ssh-client-signer/sign/*)
+        */sign/*)
           endpoint="$1"
           shift
           ;;
@@ -325,8 +325,11 @@ EOF
       esac
     done
 
-    [[ "$endpoint" == ssh-client-signer/sign/* ]] || die "expected endpoint like ssh/sign/<role>"
-    role="${endpoint#ssh-client-signer/sign/}"
+    [[ "$endpoint" == */sign/* ]] || die "expected endpoint like ssh/sign/<role>"
+    if [[ -n "${BAO_FAKE_SIGN_ENDPOINT:-}" ]]; then
+      printf '%s\n' "$endpoint" >"$BAO_FAKE_SIGN_ENDPOINT"
+    fi
+    role="${endpoint#*/sign/}"
     sign_public_key "$role" "$pubkey_spec" "$principals" "$ttl"
     ;;
 

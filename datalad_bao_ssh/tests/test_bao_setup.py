@@ -92,7 +92,9 @@ def versioned_bao(tmp_path, monkeypatch, request):
         "https://api.github.com/repos/openbao/openbao/releases/tags/"
         f"v{version}")
     bao_script = bao_setup.install_bao(tmp_path, release)
-    installed_version = Version(bao_setup.bao_version(tmp_path))
+    installed_version_str = bao_setup.bao_version(tmp_path)
+    assert installed_version_str is not None
+    installed_version = Version(installed_version_str)
     assert installed_version.base_version == version
     monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     return bao_script
@@ -130,6 +132,7 @@ def datalad_ui(mocker):
     def create(yesnos=[], questions=[]):
         fake_ui = SimpleNamespace(
             message=Mock(),
+            error=Mock(),
             yesno=Mock(side_effect=yesnos),
             question=Mock(side_effect=questions)
         )
@@ -141,6 +144,21 @@ def datalad_ui(mocker):
     return create
 
 
+def mock_config_obtain(mocker, config_url):
+    original_obtain = bao_setup.dlcfg.obtain
+
+    def obtain(var=None, **kwargs):
+        if var == "datalad.bao-ssh-bao-install-dir":
+            return str(Path.home() / ".baobin")
+        if var == "datalad.bao-ssh-config-url":
+            return config_url
+        return original_obtain(var, **kwargs)
+
+    return mocker.patch(
+        "datalad_bao_ssh.bao_setup.dlcfg.obtain",
+        side_effect=obtain)
+
+
 @pytest.fixture
 def mock_ui_message(datalad_ui):
     ui = datalad_ui()
@@ -149,12 +167,48 @@ def mock_ui_message(datalad_ui):
     }
 
 
+def test_prompt_for_config_oidc(datalad_ui):
+    ui = datalad_ui(
+        yesnos=[False, False],
+        questions=[
+            'datalad-role',
+            'dataladUsers',
+            'ed25519',
+            'custom-ssh-signer',
+            'bao.example.org',
+            '8200',
+            'oidc',
+            'client',
+            '@example.org',
+            'ria.example.org',
+            '',
+            'gitlab.example.org',
+            '',
+        ])
+
+    config = bao_setup.prompt_for_config()
+
+    assert config['BAOCALLBACKMODE'] == 'client'
+    assert config['BAOUSERSUFFIX'] == '@example.org'
+    assert config['SIGNERPATH'] == 'custom-ssh-signer'
+    assert config['RIA_HOSTS'] == ['ria.example.org']
+    assert config['GIT_SSH_HOSTS'] == ['gitlab.example.org']
+    assert config['GIT_REQUIRES_USERNAME'] is False
+    assert [call.args[0] for call in ui.question.call_args_list[7:9]] == [
+        'BAOCALLBACKMODE',
+        'BAOUSERSUFFIX',
+    ]
+
+
 @pytest.fixture
 def renew_certificate(
         monkeypatch, tmp_path,
         httpserver: HTTPServer,
         requests_ca_bundle, ca_cert_path):
-    def create(openid=False, bao="", configured_username=None):
+    def create(
+            openid=False, bao="", configured_username=None,
+            skip_browser=False, show_qr=False,
+            signer_path='ssh-client-signer'):
         mod_dir = Path(__file__).parent.parent
         home_dir = tmp_path
         ca_key = _make_ca_keypair(home_dir)
@@ -177,7 +231,10 @@ def renew_certificate(
             "BAOHOST": baosrv,
             "BAOPORT": baoport,
             "BAOAUTH": "ldap" if not openid else 'oidc',
+            "SIGNERPATH": signer_path,
             "BAOCALLBACKMODE": "direct",
+            "BAOSKIPBROWSER": str(skip_browser).lower(),
+            "BAOQR": str(show_qr).lower(),
             "BAOOPENID": "1" if openid else "0",
             "BAOBIN": bao,
             "BAOUSERNAME": (
@@ -259,9 +316,13 @@ def ssh_environment(tmp_path, mocker, datalad_ui):
         "ROLE": "sshuser-role",
         "PRINCIPAL": "sshUsers",
         "CERTTYPE": "rsa",
+        "SIGNERPATH": 'custom-prompt-signer',
         "BAOHOST": "baoserver.co.uk",
         "BAOPORT": "8200",
         "BAOAUTH": "ldap",
+        "BAOCALLBACKMODE": "",
+        "BAOSKIPBROWSER": "false",
+        "BAOQR": "false",
         "BAOUSERSUFFIX": "@mysuffix",
         "GIT_REQUIRES_USERNAME": False,
         "GIT_SSH_HOSTS": [
@@ -284,6 +345,7 @@ def ssh_environment(tmp_path, mocker, datalad_ui):
             user_response['ROLE'],
             user_response['PRINCIPAL'],
             user_response["CERTTYPE"],
+            user_response["SIGNERPATH"],
             user_response["BAOHOST"],
             user_response["BAOPORT"],
             user_response["BAOAUTH"],
@@ -834,7 +896,10 @@ def test_get_config_from_renewal_conf(tmp_path):
         'BAOHOST': baosrv,
         'BAOPORT': '999',
         'BAOAUTH': 'myauth',
+        'SIGNERPATH': 'ssh-client-signer',
         'BAOCALLBACKMODE': 'device',
+        'BAOSKIPBROWSER': 'false',
+        'BAOQR': 'false',
         'BAOOPENID': '0',
         'BAOBIN': '/usr/bin/bao',
         'BAOUSERNAME': 'freddy',
@@ -858,10 +923,14 @@ CACERT="${'{'}DATALAD_BAO_SSH_CA_CERT:-{'}'}"
 VERSION="{config['VERSION']}"
 ROLE="{config['ROLE']}"
 PRINCIPAL="{config['PRINCIPAL']}"
+SIGNERPATH="{config['SIGNERPATH']}"
 CERTTYPE="{config['CERTTYPE']}"
 BAOHOST="{config['BAOHOST']}"
 BAOPORT="{config['BAOPORT']}"
 BAOAUTH="{config['BAOAUTH']}"
+BAOCALLBACKMODE="{config['BAOCALLBACKMODE']}"
+BAOSKIPBROWSER="{config['BAOSKIPBROWSER']}"
+BAOQR="{config['BAOQR']}"
 BAOOPENID="{config['BAOOPENID']}"
 BAOBIN="{config['BAOBIN']}"
 BAOUSERNAME="{config['BAOUSERNAME']}"
@@ -902,6 +971,32 @@ def test_get_config_from_renewal_conf_no_match(tmp_path):
     ):
         bao_setup.get_config_from_renewal_conf(
             include_file)
+
+
+def test_sanitised():
+    assert bao_setup.sanitised('abc-123._;$(x)\n') == 'abc-123._x'
+    assert bao_setup.sanitised(
+        'alice@ox.ac.uk/path', ['@', '/']) == 'alice@ox.ac.uk/path'
+    assert bao_setup.sanitised('a;b', [';']) == 'ab'
+    with pytest.raises(
+            ValueError,
+            match='additional_allowed must contain single characters'):
+        bao_setup.sanitised('abc', ['ab'])
+
+
+def test_install_certificate_renewal_script_replaces_placeholder(
+        tmp_path):
+    script = bao_setup.install_certificate_renewal_script(
+        tmp_path,
+        {
+            'BAOHOST': 'bao.example.org',
+            'SIGNERPATH': '**SIGNERPATH**',
+        },
+    )
+
+    contents = script.read_text()
+    assert 'SIGNERPATH="ssh-client-signer"' in contents
+    assert '**SIGNERPATH**' not in contents
 
 
 def test_update_renewal_scripts_none(tmp_path):
@@ -1034,7 +1129,10 @@ def test_check_for_renewal_script_update(tmp_path, mocker):
         "BAOBIN": '/usr/local/bin/bao',
         "BAOPORT": "8200",
         "BAOAUTH": "ldap",
-        "BAOCALLBACKMODE": "",
+        "SIGNERPATH": "ssh-client-signer",
+        "BAOCALLBACKMODE": "**BAOCALLBACKMODE**",
+        "BAOSKIPBROWSER": "false",
+        "BAOQR": "false",
         "BAOOPENID": "0",
         "BAOUSERNAME": 'test_user',
         "BAOUSERSUFFIX": '@mysuffix',
@@ -1085,8 +1183,12 @@ def test_check_for_renewal_script_update(tmp_path, mocker):
     with open(exec_script) as ascript:
         actual_script = ascript.read()
 
-    assert actual_script == cscript.replace(
+    expected_script = cscript.replace(
         f'VERSION="{i_version}"', f'VERSION="{n_version}"')
+    expected_script = expected_script.replace(
+        'BAOCALLBACKMODE="**BAOCALLBACKMODE**"',
+        'BAOCALLBACKMODE=""')
+    assert actual_script == expected_script
 
 
 def test_check_for_bao_update(
@@ -1343,6 +1445,9 @@ def test_bao_setup(
         "BAOHOST": baosrv,
         "BAOPORT": "8200",
         "BAOAUTH": authmethod,
+        "SIGNERPATH": "custom-json-signer",
+        "BAOSKIPBROWSER": "false",
+        "BAOQR": "false",
         "BAOUSERSUFFIX": "@mysuffix",
         "GIT_REQUIRES_USERNAME": False,
         "GIT_SSH_HOSTS": [
@@ -1356,17 +1461,20 @@ def test_bao_setup(
     httpserver.expect_request(
         "/ssh_conf.json").respond_with_json(
             server_response)
-    mocker.patch(
-        "datalad_bao_ssh.bao_setup.dlcfg.obtain",
-        return_value=(
-            f"{httpserver.url_for('/ssh_conf.json')}")
-    )
+    mock_config_obtain(
+        mocker, httpserver.url_for('/ssh_conf.json'))
     ssh_dir = ssh_environment['ssh_dir']
-    questions = []
     if authmethod == 'oidc':
-        questions.append('device')
-    questions.append(ssh_environment['username'])
-    ssh_environment['patches']['ui'].question.side_effect = questions
+        ssh_environment['patches']['ui'].yesno.side_effect = [True, True]
+
+    def answer_question(name, *args, **kwargs):
+        if name == 'BAOCALLBACKMODE':
+            return 'device'
+        if name == 'BAOUSERNAME':
+            return ssh_environment['username']
+        return kwargs.get('default', '')
+
+    ssh_environment['patches']['ui'].question.side_effect = answer_question
 
     status = list(bao_setup.bao_setup.__call__())
     assert status == [{
@@ -1374,6 +1482,13 @@ def test_bao_setup(
         'status': 'ok',
         'msg': 'OpenBao certificate renewals configured',
     }]
+    if authmethod == 'oidc':
+        yesno_calls = (
+            ssh_environment['patches']['ui'].yesno.call_args_list)
+        assert [call.kwargs['default'] for call in yesno_calls] == [
+            False, True]
+        assert 'skip launching a web browser' in yesno_calls[0].args[0]
+        assert 'displaying QR codes' in yesno_calls[1].args[0]
     baosuffix = f'{baosrv.replace(".", "-")}'
     exec_script = ssh_dir / f'{baosuffix}-renew.sh'
     identity_file = ssh_dir / f'id-ed25519-{baosuffix}'
@@ -1417,6 +1532,10 @@ Match host git1.com exec "{exec_script}"
     server_response['BAOOPENID'] = "1" if authmethod == 'oidc' else "0"
     server_response['BAOCALLBACKMODE'] = (
         'device' if authmethod == 'oidc' else '')
+    server_response['BAOSKIPBROWSER'] = (
+        'true' if authmethod == 'oidc' else 'false')
+    server_response['BAOQR'] = (
+        'true' if authmethod == 'oidc' else 'false')
     server_response['BAOBIN'] = ""
     server_response['BAOUSERNAME'] = ssh_environment['username']
     server_response['BAOUSERSUFFIX'] = '@mysuffix'
@@ -1452,8 +1571,11 @@ Match host git1.com exec "{exec_script}"
         mocker.patch(
             "datalad_bao_ssh.bao_setup.shell",
             return_value=test_shell)
-        ssh_environment['patches']['ui'].question.side_effect = [
-            ssh_environment['username']]
+        ssh_environment['patches']['ui'].question.side_effect = (
+            answer_question)
+        if authmethod == 'oidc':
+            ssh_environment['patches']['ui'].yesno.side_effect = [
+                True, True]
         status = list(bao_setup.bao_setup.__call__())
 
         with open(mod_dir / 'openbao_certificate_renew.sh', 'r') as template:
@@ -1482,6 +1604,49 @@ Match host git1.com exec "{exec_script}"
         assert actual_script == required_script
 
 
+def test_bao_setup_prompts_for_missing_signer_path(
+        httpserver: HTTPServer, requests_ca_bundle,
+        ssh_environment, mocker, mock_no_bao):
+    server_response = {
+        'ROLE': 'datalad-role',
+        'PRINCIPAL': 'dataladUsers',
+        'CERTTYPE': 'ed25519',
+        'BAOHOST': 'baoserver.com',
+        'BAOPORT': '8200',
+        'BAOAUTH': 'ldap',
+        'BAOUSERSUFFIX': '',
+        'GIT_REQUIRES_USERNAME': False,
+        'GIT_SSH_HOSTS': [],
+        'RIA_HOSTS': ['ria.example.org'],
+    }
+    httpserver.expect_request('/ssh_conf.json').respond_with_json(
+        server_response)
+    mock_config_obtain(mocker, httpserver.url_for('/ssh_conf.json'))
+
+    def answer_question(name, *args, **kwargs):
+        if name == 'BAOUSERNAME':
+            return ssh_environment['username']
+        return kwargs.get('default', '')
+
+    ui = ssh_environment['patches']['ui']
+    ui.question.side_effect = answer_question
+
+    status = list(bao_setup.bao_setup.__call__())
+
+    assert status == [{
+        'action': 'bao_setup',
+        'status': 'ok',
+        'msg': 'OpenBao certificate renewals configured',
+    }]
+    signer_question = next(
+        call for call in ui.question.call_args_list
+        if call.args[0] == 'SIGNERPATH')
+    assert signer_question.kwargs['default'] == 'ssh-client-signer'
+    renewal_script = (
+        ssh_environment['ssh_dir'] / 'baoserver-com-renew.sh')
+    assert 'SIGNERPATH="ssh-client-signer"' in renewal_script.read_text()
+
+
 def test_bao_setup_gituser(
         httpserver: HTTPServer, requests_ca_bundle,
         ssh_environment, mocker,
@@ -1493,9 +1658,14 @@ def test_bao_setup_gituser(
         "ROLE": "datalad-role",
         "PRINCIPAL": "dataladUsers",
         "CERTTYPE": "ed25519",
+        "SIGNERPATH": "ssh-client-signer",
         "BAOHOST": baosrv,
         "BAOPORT": "8200",
         "BAOAUTH": "ldap",
+        "SIGNERPATH": "ssh-client-signer",
+        "BAOCALLBACKMODE": "",
+        "BAOSKIPBROWSER": "false",
+        "BAOQR": "false",
         "BAOUSERSUFFIX": "@mysuffix",
         "GIT_REQUIRES_USERNAME": True,
         "GIT_SSH_HOSTS": [
@@ -1509,11 +1679,8 @@ def test_bao_setup_gituser(
     httpserver.expect_request(
         "/ssh_conf.json").respond_with_json(
             server_response)
-    mocker.patch(
-        "datalad_bao_ssh.bao_setup.dlcfg.obtain",
-        return_value=(
-            f"{httpserver.url_for('/ssh_conf.json')}")
-    )
+    mock_config_obtain(
+        mocker, httpserver.url_for('/ssh_conf.json'))
 
     ssh_dir = ssh_environment['ssh_dir']
     ssh_environment['patches']['ui'].question.side_effect = [
@@ -1567,6 +1734,8 @@ Match host git1.com exec "{exec_script}"
     expected_script = ssh_environment['tmp_path'] / 'renewal_script'
     mod_dir = Path(__file__).parent.parent
     server_response['BAOOPENID'] = "0"
+    server_response['BAOSKIPBROWSER'] = 'false'
+    server_response['BAOQR'] = 'false'
     server_response['BAOBIN'] = ""
     server_response['BAOUSERNAME'] = ssh_environment['username']
     server_response['VERSION'] = VERSION
@@ -1608,6 +1777,7 @@ def test_bao_setup_existing_config(
         "BAOHOST": baosrv,
         "BAOPORT": "8200",
         "BAOAUTH": "ldap",
+        "SIGNERPATH": "ssh-client-signer",
         "BAOUSERSUFFIX": "@mysuffix",
         "GIT_REQUIRES_USERNAME": False,
         "RIA_HOSTS": [
@@ -1621,11 +1791,8 @@ def test_bao_setup_existing_config(
     httpserver.expect_request(
         "/ssh_conf.json").respond_with_json(
             server_response)
-    mocker.patch(
-        "datalad_bao_ssh.bao_setup.dlcfg.obtain",
-        return_value=(
-            f"{httpserver.url_for('/ssh_conf.json')}")
-    )
+    mock_config_obtain(
+        mocker, httpserver.url_for('/ssh_conf.json'))
 
     ssh_dir = ssh_environment['ssh_dir']
     ssh_config = ssh_environment['ssh_config']
@@ -1673,6 +1840,7 @@ def test_bao_setup_bad_dns(
     user_response = ssh_environment['user_response']
     baosrv = user_response['BAOHOST']
     user_response['BAOUSERSUFFIX'] = ''
+    mock_config_obtain(mocker, "https://example.invalid/ssh_conf.json")
     mocker.patch(
         "datalad_bao_ssh.bao_setup.get_config",
         side_effect=requests.exceptions.ConnectionError("unavailable"))
@@ -1768,6 +1936,7 @@ def test_bao_setup_create_ssh(
         "BAOHOST": baosrv,
         "BAOPORT": "8200",
         "BAOAUTH": 'ldap',
+        "SIGNERPATH": "ssh-client-signer",
         "BAOUSERSUFFIX": "@mysuffix",
         "GIT_REQUIRES_USERNAME": False,
         "GIT_SSH_HOSTS": [
@@ -1781,11 +1950,8 @@ def test_bao_setup_create_ssh(
     httpserver.expect_request(
         "/ssh_conf.json").respond_with_json(
             server_response)
-    mocker.patch(
-        "datalad_bao_ssh.bao_setup.dlcfg.obtain",
-        return_value=(
-            f"{httpserver.url_for('/ssh_conf.json')}")
-    )
+    mock_config_obtain(
+        mocker, httpserver.url_for('/ssh_conf.json'))
     ssh_dir = ssh_environment['ssh_dir']
     ssh_environment['patches']['ui'].question.side_effect = [
         ssh_environment['username'], ]
@@ -1806,18 +1972,21 @@ def test_bao_setup_create_ssh(
 def test_bao_setup_user_exit(
         ssh_environment, requests_ca_bundle,
         mock_no_bao, mocker):
+    mock_config_obtain(mocker, "https://example.invalid/ssh_conf.json")
     mocker.patch(
         'datalad_bao_ssh.bao_setup.get_config',
         side_effect=Exception("Test"))
     ssh_environment['patches']['ui'].yesno.side_effect = (True, )
-    status = list(bao_setup.bao_setup.__call__())
-
-    assert status == [{'action': 'bao_setup', 'status': 'ok'}]
+    with pytest.raises(
+            IncompleteResultsError,
+            match="No configuration provided"):
+        list(bao_setup.bao_setup.__call__())
 
 
 def test_bao_setup_permissions_issue(
         ssh_environment, requests_ca_bundle,
         mock_no_bao, mocker):
+    mock_config_obtain(mocker, "https://example.invalid/ssh_conf.json")
     mocker.patch(
         "datalad_bao_ssh.bao_setup.get_config",
         side_effect=requests.exceptions.ConnectionError("unavailable"))
@@ -1895,9 +2064,7 @@ def make_handler(ca_key, tmp_path, token, rc, config):
         payload = json.loads(request.data.decode("utf-8"))
         public_key = payload["public_key"]
         valid_principals = payload["valid_principals"]
-        assert valid_principals == (
-            f"{rc['server_response']['PRINCIPAL']}"
-            f",{rc['username']}")
+        assert valid_principals == rc['server_response']['PRINCIPAL']
         signed_key = _sign_public_key(
             ca_key=ca_key,
             public_key=public_key,
@@ -1923,9 +2090,13 @@ def make_handler(ca_key, tmp_path, token, rc, config):
 
 @pytest.mark.parametrize(
     "versioned_bao",
-    ["2.5.5", "2.6.4", "2.7.1"],
+    ["2.5.5", "2.6.4", "2.6.5", "2.7.1", "2.7.2", "2.7.3"],
     indirect=True,
-    ids=["openbao-2.5.5", "openbao-2.6.4", "openbao-2.7.1"],
+    ids=[
+        "openbao-2.5.5",
+        "openbao-2.6.4", "openabo-2.6.6",
+        "openbao-2.7.1", "openbao-2.7.2",
+        "openbao-2.7.3", ],
 )
 def test_renew_certificate(
         httpserver, tmp_path, renew_certificate,
@@ -2019,17 +2190,26 @@ def test_renew_certificate(
 
     assert end is not None
     assert (end - now).seconds <= 10
-    assert rc['username'] in principals
-    assert rc['config']['PRINCIPAL'] in principals
+    assert principals == [rc['config']['PRINCIPAL']]
     assert id == f"ldap-{rc['username']}"
+    assert rc['username'] in id
     assert 'Logging into access control server...' in full_output
 
 
 # To properly test would need to setup fake OpenID server
 # and run dev openbao server
+@pytest.mark.parametrize(
+    "skip_browser,show_qr",
+    [(False, False), (True, True)],
+    ids=["default-login-options", "skip-browser-and-show-qr"],
+)
 def test_renew_certificate_openid(
-        tmp_path, renew_certificate, mock_bao, monkeypatch, renewal_shell):
-    rc = renew_certificate(bao=str(mock_bao['script']), openid=True)
+        tmp_path, renew_certificate, mock_bao, monkeypatch, renewal_shell,
+        skip_browser, show_qr):
+    rc = renew_certificate(
+        bao=str(mock_bao['script']), openid=True,
+        skip_browser=skip_browser, show_qr=show_qr,
+        signer_path='custom-ssh-signer')
     fake_home = tmp_path / 'home'
     monkeypatch.setenv(
         "BAO_FAKE_HOME", str(fake_home)
@@ -2042,8 +2222,14 @@ def test_renew_certificate_openid(
         "BAO_FAKE_USERNAME",
         f"{openid_username}{rc['config']['BAOUSERSUFFIX']}"
     )
+    expected_key_id = (
+        f"oidc-{openid_username}{rc['config']['BAOUSERSUFFIX']}"
+    )
+    monkeypatch.setenv("BAO_FAKE_KEY_ID", expected_key_id)
     login_args_file = tmp_path / 'bao-login-args'
     monkeypatch.setenv("BAO_FAKE_LOGIN_ARGS", str(login_args_file))
+    sign_endpoint_file = tmp_path / 'bao-sign-endpoint'
+    monkeypatch.setenv("BAO_FAKE_SIGN_ENDPOINT", str(sign_endpoint_file))
     monkeypatch.setenv(
         "PATH", str(mock_bao['script'].parent), prepend=os.pathsep)
     shell = renewal_shell
@@ -2068,7 +2254,12 @@ def test_renew_certificate_openid(
         "-path=oidc",
         f"role={rc['config']['ROLE']}",
         f"callbackmode={rc['config']['BAOCALLBACKMODE']}",
-    ]
+    ] + (
+        ["skip_browser=true"] if skip_browser else []) + (
+        ["show_qr=true"] if show_qr else [])
+    assert sign_endpoint_file.read_text() == (
+        f"{rc['config']['SIGNERPATH']}/sign/{rc['config']['ROLE']}\n")
+
     ssh_dir = rc['ssh_dir']
     key_file = (
         ssh_dir
@@ -2113,13 +2304,12 @@ def test_renew_certificate_openid(
 
     assert end is not None
     assert (end - now).seconds <= 10
-    assert openid_username in principals
     full_account_name = (
         f"{openid_username}{rc['config']['BAOUSERSUFFIX']}")
-    assert full_account_name not in principals
-    assert rc['username'] not in principals
-    assert rc['config']['PRINCIPAL'] in principals
-    assert id == f"fake-{rc['config']['ROLE']}"
+    assert principals == [rc['config']['PRINCIPAL']]
+    assert id == expected_key_id
+    assert openid_username in id
+    assert full_account_name in id
     public_key = (ssh_dir / f"{key_file.name}.pub").read_text()
     assert f"{openid_username}@{rc['httpserver'].host}" in public_key
     assert full_account_name not in public_key
@@ -2363,9 +2553,9 @@ def test_renew_certificate_curl(
 
     assert end is not None
     assert (end - now).seconds <= 10
-    assert rc['username'] in principals
-    assert rc['config']['PRINCIPAL'] in principals
+    assert principals == [rc['config']['PRINCIPAL']]
     assert id == f"ldap-{rc['username']}"
+    assert rc['username'] in id
     assert 'Logging into access control server...' in full_output
 
 

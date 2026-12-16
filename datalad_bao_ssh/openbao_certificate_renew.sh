@@ -4,17 +4,35 @@ set -euo pipefail
 DEBUG="${DATALAD_BAO_SSH_DEBUG:-0}"
 CACERT="${DATALAD_BAO_SSH_CA_CERT:-}"
 VERSION="**VERSION**"
+# OpenBao signing role
 ROLE="**ROLE**"
+# 'Group' principal used by GitLab to filter users
 PRINCIPAL="**PRINCIPAL**"
+# Certificate type, e.g. ed25519, rsa
 CERTTYPE="**CERTTYPE**"
+# OpenBao path that the SSH secret engine is mounted at
+SIGNERPATH="**SIGNERPATH**"
+# Hostname of OpenBao server
 BAOHOST="**BAOHOST**"
+# Port OpenBao is running on
 BAOPORT="**BAOPORT**"
+# OpenBao authentication type
 BAOAUTH="**BAOAUTH**"
-BAOCALLBACKMODE="**BAOCALLBACKMODE**"
-BAOOPENID="**BAOOPENID**"
+# Path to 'bao' command
 BAOBIN="**BAOBIN**"
+# User's OpenBao username - not used with OIDC auth
 BAOUSERNAME="**BAOUSERNAME**"
+# OIDC settings
+# Are we using OIDC authentication
+BAOOPENID="**BAOOPENID**"
+# OIDC callback mode, e.g. direct
+BAOCALLBACKMODE="**BAOCALLBACKMODE**"
+# Suffix to strip from OIDC username
 BAOUSERSUFFIX="**BAOUSERSUFFIX**"
+# Don't attempt to automatically launch web browser on login
+BAOSKIPBROWSER="**BAOSKIPBROWSER**"
+# Present QR code in addition to text URL for OIDC login
+BAOQR="**BAOQR**"
 
 ## End of configuration ##
 
@@ -67,15 +85,13 @@ urlencode() {
     printf '%s\n' "$out"
 }
 
-remove_token() {
-  rm -f "${HOME}/.bao-token"
-}
-
-remove_tmpdir() {
-  remove_token
+cleanup() {
+  local exit_status=$?
+  trap - EXIT
   if [ -n "$tmpdir" ]; then
     rm -rf "${tmpdir}"
   fi
+  exit "$exit_status"
 }
 
 certificate_expiry() {
@@ -164,8 +180,16 @@ if [ "$BAOOPENID" = "0" ]; then
   read -r -s PASSWORD </dev/tty
   echo ""
   username="$BAOUSERNAME"
+  url_username=$(urlencode "$BAOUSERNAME")
 fi
-url_username=$(urlencode "$BAOUSERNAME")
+
+tmpdir=$(mktemp -d)
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+BAO_TOKEN_PATH="${tmpdir}/.bao-token"
+export BAO_TOKEN_PATH
 
 if [ -n "$BAOBIN" ]; then
   debug "Logging in with bao with method ${BAOAUTH}"
@@ -192,8 +216,17 @@ if [ -n "$BAOBIN" ]; then
     BAO_TOKEN="$TOKEN"
     export BAO_TOKEN
   else
+    set --
+    if [ "$BAOSKIPBROWSER" = "true" ]; then
+      set -- "$@" skip_browser=true
+    fi
+    if [ "$BAOQR" = "true" ]; then
+      set -- "$@" show_qr=true
+    fi
+
     "$BAOBIN" login -method="${BAOAUTH}" -path="${BAOAUTH}" \
-      role="${ROLE}" callbackmode="${BAOCALLBACKMODE}" > /dev/tty
+      role="${ROLE}" callbackmode="${BAOCALLBACKMODE}" \
+      "$@" > /dev/tty
     account_name=$("$BAOBIN" token lookup -format=json |
       jq -r '.data.meta.username // .data.meta.email // empty')
     if [ -z "$account_name" ]; then
@@ -218,7 +251,6 @@ if [ -n "$BAOBIN" ]; then
       exit 1
     fi
   fi
-  trap remove_token EXIT INT TERM
 else
   debug "Logging in with cURL with method ${BAOAUTH}"
   TOKEN=$(
@@ -235,44 +267,46 @@ else
     exit 1
   fi
 fi
-tmpdir=$(mktemp -d)
-trap remove_tmpdir EXIT INT TERM
+
 dl_key_f="${tmpdir}/${KEYFILE}"
 dl_pub_f="${tmpdir}/${PUBFILE}"
 dl_cert_f="${tmpdir}/${CERTFILE}"
 
 debug "Generating key pair"
-ssh-keygen -t ed25519 -C "${username}@${BAOHOST}" \
+ssh-keygen -t "${CERTTYPE}" -C "${username}@${BAOHOST}" \
     -f "$dl_key_f" -N "" -q
 
 if [ -n "$BAOBIN" ]; then
   debug "Signing certificate with bao against $ROLE"
-  SIGNED_CERT=$(
-    "$BAOBIN" write -field=signed_key "ssh-client-signer/sign/$ROLE" \
-      public_key="@$dl_pub_f" \
-      valid_principals="${PRINCIPAL},${username}"
-  )
+  if ! SIGNED_CERT=$(
+    "$BAOBIN" write -field=signed_key "${SIGNERPATH}/sign/$ROLE" \
+        public_key="@$dl_pub_f" \
+        valid_principals="${PRINCIPAL}" \
+        2>"${tmpdir}/signing.out"); then
+      error "Failed to sign certificate"
+      debug "$(cat ${tmpdir}/signing.out)"
+      exit 1
+  fi
 else
   debug "Signing certificate with cURL against $ROLE"
   SIGNED_CERT=$(
     jq -n \
       --rawfile public_key "$dl_pub_f" \
-      --arg valid_principals "${PRINCIPAL},${username}" \
+      --arg valid_principals "${PRINCIPAL}" \
       '{public_key:$public_key, valid_principals:$valid_principals}' |
     curl -s "${ca_opt[@]}" \
       --config <(
       printf 'header = "X-Vault-Token: %s"\n' "$TOKEN"
       printf 'header = "X-Vault-Request: true"\n'
-      printf 'url = "%s"\n' "$BAOSRV/v1/ssh-client-signer/sign/$ROLE"
+      printf 'url = "%s"\n' "$BAOSRV/v1/${SIGNERPATH}/sign/$ROLE"
       printf 'request = "PUT"\n'
     ) \
     --data-binary @- | \
     jq -r '.data.signed_key')
-fi
-
-if [ "$SIGNED_CERT" = "null" ] || [ -z "$SIGNED_CERT" ]; then
-  error "Failed to setup SSH logins"
-  exit 1
+    if [ "$SIGNED_CERT" = "null" ] || [ -z "$SIGNED_CERT" ]; then
+      error "Failed to setup SSH logins"
+      exit 1
+    fi
 fi
 
 echo "$SIGNED_CERT" > "$dl_cert_f"
@@ -281,6 +315,6 @@ chmod 0644 "${dl_cert_f}"
 mv "$dl_key_f" "${KEY}" && \
   mv "$dl_cert_f" "${CERT}" && \
   mv "$dl_pub_f" "${PUB}"
-remove_tmpdir
 
 info "SSH logins enabled until $(certificate_expiry)"
+cleanup
