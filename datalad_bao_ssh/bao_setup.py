@@ -674,6 +674,7 @@ class bao_setup(Interface):
                 })
             yield get_status_dict(**status_dict)
             return
+        install_dir = Path(install_dir)
         system_bao = shutil.which(b"bao")
         ssh_folder = Path.home() / '.ssh'
         stage = "Initialisation"
