@@ -47,7 +47,7 @@ register_config(
     name="datalad.bao-ssh-bao-install-dir",
     title="Directory to install 'bao' command in",
     type=str,  # pyright: ignore[reportArgumentType]
-    default=str(DEFAULT_BAO_INSTALL_DIR),
+    default=str(DEFAULT_BAO_INSTALL_DIR),  # pyright: ignore[reportArgumentType]
     description="If the bao command is not installed system-wide, where"
     " to install the script",
     scope="global"  # pyright: ignore[reportArgumentType]
