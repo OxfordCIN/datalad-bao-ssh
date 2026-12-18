@@ -69,6 +69,13 @@ def ca_cert_path(ca):
 
 
 # Test level fixtures
+def _skip_if_github_rate_limited(exc):
+    if "403 Client Error: rate limit exceeded for url: " \
+            "https://api.github.com/" in str(exc):
+        pytest.skip("GitHub API rate limit reached while retrieving OpenBao")
+    raise exc
+
+
 @pytest.fixture
 def requests_ca_bundle(monkeypatch, ca):
     monkeypatch.setenv("DATALAD_BAO_SSH_CA_CERT", str(ca))
@@ -80,7 +87,10 @@ def requests_ca_bundle(monkeypatch, ca):
 
 @pytest.fixture
 def bao(tmp_path, monkeypatch):
-    bao_script = bao_setup.install_bao(tmp_path)
+    try:
+        bao_script = bao_setup.install_bao(tmp_path)
+    except bao_setup.BaoInstallError as exc:
+        _skip_if_github_rate_limited(exc)
     monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
     return bao_script
 
@@ -88,9 +98,12 @@ def bao(tmp_path, monkeypatch):
 @pytest.fixture
 def versioned_bao(tmp_path, monkeypatch, request):
     version = request.param
-    release = bao_setup.bao_available(
-        "https://api.github.com/repos/openbao/openbao/releases/tags/"
-        f"v{version}")
+    try:
+        release = bao_setup.bao_available(
+            "https://api.github.com/repos/openbao/openbao/releases/tags/"
+            f"v{version}")
+    except bao_setup.BaoInstallError as exc:
+        _skip_if_github_rate_limited(exc)
     bao_script = bao_setup.install_bao(tmp_path, release)
     installed_version_str = bao_setup.bao_version(tmp_path)
     assert installed_version_str is not None
