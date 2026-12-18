@@ -5,10 +5,10 @@ from datalad.support.extensions import register_config
 __docformat__ = 'restructuredtext'
 
 from . import version
+import logging
+
 
 DEFAULT_BAO_INSTALL_DIR = Path.home() / ".baobin"
-
-import logging
 lgr = logging.getLogger('datalad-bao-ssh.bao_setup')
 
 # Defines a datalad command suite.
