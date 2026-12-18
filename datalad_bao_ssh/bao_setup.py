@@ -14,6 +14,7 @@ from datalad.interface.base import (Interface, build_doc, eval_results)
 from datalad.interface.results import get_status_dict
 from datalad.support.param import Parameter
 from datalad.ui import ui
+from . import DEFAULT_BAO_INSTALL_DIR
 from sigstore.verify import Verifier
 from sigstore.errors import VerificationError
 from sigstore.models import Bundle
@@ -660,7 +661,9 @@ class bao_setup(Interface):
         truststore.inject_into_ssl()
         status_dict: dict[str, Any] = {'action': 'bao_setup', 'status': 'ok'}
         ui.message(f"DataLad OpenBao SSH certificate integration ({VERSION})")
-        install_dir = dlcfg.obtain("datalad.bao-ssh-bao-install-dir")
+        install_dir = dlcfg.get(
+            "datalad.bao-ssh-bao-install-dir",
+            default=str(DEFAULT_BAO_INSTALL_DIR))
         if install_dir is None:
             status_dict.update(
                 {

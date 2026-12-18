@@ -6,6 +6,8 @@ __docformat__ = 'restructuredtext'
 
 from . import version
 
+DEFAULT_BAO_INSTALL_DIR = Path.home() / ".baobin"
+
 import logging
 lgr = logging.getLogger('datalad-bao-ssh.bao_setup')
 
@@ -45,7 +47,7 @@ register_config(
     name="datalad.bao-ssh-bao-install-dir",
     title="Directory to install 'bao' command in",
     type=str,  # pyright: ignore[reportArgumentType]
-    default=Path.home() / ".baobin",   # pyright: ignore[reportArgumentType]
+    default=str(DEFAULT_BAO_INSTALL_DIR),
     description="If the bao command is not installed system-wide, where"
     " to install the script",
     scope="global"  # pyright: ignore[reportArgumentType]
