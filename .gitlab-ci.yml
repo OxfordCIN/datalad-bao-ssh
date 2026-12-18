@@ -94,4 +94,4 @@ deploy-pypi-dist:
   script:
     - set -e
     - pip install wheel setuptools twine
-    - twine upload dist/*
+    - twine upload --username "$TWINE_USERNAME" --password "$TWINE_PASSWORD" dist/*
